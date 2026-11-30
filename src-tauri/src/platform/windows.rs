@@ -448,11 +448,7 @@ impl TransferEngine for WindowsTransferEngine {
                                         progress.elapsed_seconds = elapsed;
                                         progress.avg_speed_bps = progress.transferred_bytes / elapsed;
                                         let rem = progress.total_bytes.saturating_sub(progress.transferred_bytes);
-                                        progress.eta_seconds = if progress.avg_speed_bps > 0 {
-                                            Some(rem / progress.avg_speed_bps)
-                                        } else {
-                                            None
-                                        };
+                                        progress.eta_seconds = rem.checked_div(progress.avg_speed_bps);
                                         prev_bytes = progress.transferred_bytes;
                                         last_tick = Instant::now();
                                         let _ = app_handle.emit("transfer:progress", &progress);
