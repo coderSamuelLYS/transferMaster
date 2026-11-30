@@ -47,6 +47,10 @@ impl SmbManager for MockSmbManager {
         Ok(())
     }
 
+    async fn open_control_firewall(&self, _udp_port: u16, _tcp_port: u16) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn prepare_shares(
         &self,
         folders: &[SelectedFolder],
@@ -81,6 +85,7 @@ impl SmbManager for MockSmbManager {
             share_names,
             acl_paths,
             firewall_rule_name: Some(firewall_rule.clone()),
+            extra_firewall_rules: Vec::new(),
             mounted_ipc_target: None,
         };
         self.journal_store.save(&journal)?;

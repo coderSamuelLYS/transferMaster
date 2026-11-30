@@ -21,6 +21,7 @@ pub struct LocalDeviceInfo {
     pub is_admin: bool,
     pub version: String,
     pub running_conflicting_apps: Vec<String>,
+    pub initial_role: Option<AppRole>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +224,8 @@ pub struct CleanupJournal {
     pub share_names: Vec<String>,
     pub acl_paths: Vec<String>,
     pub firewall_rule_name: Option<String>,
+    #[serde(default)]
+    pub extra_firewall_rules: Vec<String>,
     pub mounted_ipc_target: Option<String>,
 }
 

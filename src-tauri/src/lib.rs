@@ -13,8 +13,12 @@ use tauri::Manager;
 use uuid::Uuid;
 
 use crate::{
-    discovery::{detect_lan_ipv4_and_broadcasts, start_discovery},
-    platform::{create_smb_manager, create_transfer_engine},
+    crypto::generate_pin,
+    discovery::{detect_lan_ipv4_and_broadcasts, start_discovery, DEFAULT_UDP_PORT},
+    models::AppRole,
+    platform::{
+        create_smb_manager, create_transfer_engine, windows_commands::parse_startup_args,
+    },
     server::{start_server, DEFAULT_CONTROL_PORT},
     state::AppState,
 };
@@ -25,17 +29,40 @@ fn resolve_hostname() -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let (arg_role, orig_profile) = parse_startup_args(&args);
+    let initial_role = match arg_role.as_deref() {
+        Some("sender") => Some(AppRole::Sender),
+        Some("receiver") => Some(AppRole::Receiver),
+        _ => None,
+    };
+    let standby_pin = if initial_role == Some(AppRole::Sender) {
+        Some(generate_pin())
+    } else {
+        None
+    };
+
+    let udp_port = std::env::var("TRANSFER_MASTER_UDP_PORT")
+        .or_else(|_| std::env::var("LANSWIFT_UDP_PORT"))
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_UDP_PORT);
+
     let device_id = Uuid::new_v4().to_string();
     let hostname = resolve_hostname();
     let (local_ip, _) = detect_lan_ipv4_and_broadcasts();
     let smb_manager = create_smb_manager();
     let transfer_engine = create_transfer_engine();
 
-    let app_state = Arc::new(AppState::new(
+    let app_state = Arc::new(AppState::with_startup_options(
         device_id,
         hostname,
         local_ip,
         DEFAULT_CONTROL_PORT,
+        udp_port,
+        initial_role,
+        orig_profile,
+        standby_pin,
         smb_manager,
         transfer_engine,
     ));
@@ -58,8 +85,18 @@ pub fn run() {
                     }
                 }
 
-                if let Err(e) = start_server(setup_state.clone()).await {
-                    eprintln!("[transferMaster startup server error] {e}");
+                match start_server(setup_state.clone()).await {
+                    Ok(bound_port) => {
+                        if setup_state.initial_role == Some(AppRole::Sender) {
+                            let _ = setup_state
+                                .smb_manager
+                                .open_control_firewall(setup_state.udp_port, bound_port)
+                                .await;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[transferMaster startup server error] {e}");
+                    }
                 }
 
                 start_discovery(setup_state);

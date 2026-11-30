@@ -23,9 +23,10 @@ use crate::{
     parser::{decode_robocopy_bytes, ParsedRobocopyLine, RobocopyLineParser},
     platform::{
         windows_commands::{
-            build_cleanup_actions, build_create_share_ps, build_create_user_ps,
-            build_firewall_allow_ps, build_icacls_grant_args, build_robocopy_args,
-            robocopy_exit_code_is_success, CleanupAction, CleanupJournalStore,
+            build_cleanup_actions, build_control_firewall_allow_ps, build_create_share_ps,
+            build_create_user_ps, build_elevate_ps, build_firewall_allow_ps,
+            build_icacls_grant_args, build_robocopy_args, robocopy_exit_code_is_success,
+            CleanupAction, CleanupJournalStore, CONTROL_FW_TCP_RULE, CONTROL_FW_UDP_RULE,
         },
         SmbManager, TransferControl, TransferEngine,
     },
@@ -123,22 +124,50 @@ impl SmbManager for WindowsSmbManager {
 
     async fn request_elevation(&self, orig_profile: Option<String>) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("获取当前可执行文件失败: {e}"))?;
-        let exe_str = exe.to_string_lossy().replace('\'', "''");
-        let profile_arg = orig_profile
-            .unwrap_or_else(|| {
-                dirs::home_dir()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            })
-            .replace('\'', "''");
+        let exe_str = exe.to_string_lossy().to_string();
+        let profile_arg = orig_profile.unwrap_or_else(|| {
+            dirs::home_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
 
-        let script = format!(
-            "$env:LANSWIFT_ORIG_USERPROFILE='{profile_arg}'; Start-Process -FilePath '{exe_str}' -Verb RunAs"
-        );
+        let script = build_elevate_ps(&exe_str, &profile_arg, "sender");
         tokio::task::spawn_blocking(move || run_hidden_powershell(&script, None))
             .await
             .map_err(|e| format!("提权任务异常: {e}"))??;
         std::process::exit(0);
+    }
+
+    async fn open_control_firewall(&self, udp_port: u16, tcp_port: u16) -> Result<(), String> {
+        if !self.is_admin().await {
+            return Ok(());
+        }
+
+        let mut journal = {
+            let guard = self.active_journal.lock().map_err(|e| e.to_string())?;
+            guard.clone()
+        }
+        .or_else(|| self.journal_store.load().ok().flatten())
+        .unwrap_or_else(|| CleanupJournal {
+            created_at: Utc::now().to_rfc3339(),
+            ..Default::default()
+        });
+
+        for rule in [CONTROL_FW_UDP_RULE, CONTROL_FW_TCP_RULE] {
+            if !journal.extra_firewall_rules.iter().any(|r| r == rule) {
+                journal.extra_firewall_rules.push(rule.to_string());
+            }
+        }
+        self.journal_store.save(&journal)?;
+        if let Ok(mut guard) = self.active_journal.lock() {
+            *guard = Some(journal);
+        }
+
+        let script = build_control_firewall_allow_ps(udp_port, tcp_port);
+        tokio::task::spawn_blocking(move || run_hidden_powershell(&script, None))
+            .await
+            .map_err(|e| format!("放行控制面防火墙失败: {e}"))??;
+        Ok(())
     }
 
     async fn prepare_shares(
@@ -169,12 +198,20 @@ impl SmbManager for WindowsSmbManager {
             });
         }
 
+        let existing_extra_fw = self
+            .active_journal
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|j| j.extra_firewall_rules.clone()))
+            .unwrap_or_default();
+
         let journal = CleanupJournal {
             created_at: Utc::now().to_rfc3339(),
             temp_username: Some(username.clone()),
             share_names: share_names.clone(),
             acl_paths: acl_paths.clone(),
             firewall_rule_name: Some(firewall_rule.clone()),
+            extra_firewall_rules: existing_extra_fw,
             mounted_ipc_target: None,
         };
 

@@ -21,6 +21,7 @@ export interface LocalDeviceInfo {
   isAdmin: boolean;
   version: string;
   runningConflictingApps: string[];
+  initialRole?: AppRole | null;
 }
 
 export interface PeerInfo {

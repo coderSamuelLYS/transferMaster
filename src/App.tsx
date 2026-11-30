@@ -47,6 +47,7 @@ export function App() {
   const [includeMockPeers, setIncludeMockPeers] = useState(true);
 
   const [pairRequested, setPairRequested] = useState<PairRequestedEvent | null>(null);
+  const [senderPin, setSenderPin] = useState<string | null>(null);
   const [connectedPeer, setConnectedPeer] = useState<PeerInfo | null>(null);
   const [manifest, setManifest] = useState<ReceiverManifestSummary | null>(null);
 
@@ -84,7 +85,22 @@ export function App() {
   }, [includeMockPeers]);
 
   useEffect(() => {
-    api.getLocalDeviceInfo().then(setDeviceInfo).catch(() => {});
+    api
+      .getLocalDeviceInfo()
+      .then((info) => {
+        setDeviceInfo(info);
+        if (info.initialRole === 'sender') {
+          setRole('sender');
+          setStep(2);
+          api
+            .senderGetStatus()
+            .then((st) => {
+              if (st.pendingPin) setSenderPin(st.pendingPin);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
     api.getRecoveryNotice().then(setRecoverySteps).catch(() => {});
   }, []);
 
@@ -102,6 +118,13 @@ export function App() {
     events
       .onSenderPairRequested((ev) => {
         setPairRequested(ev);
+        setSenderPin(ev.pin);
+      })
+      .then((u) => unlisteners.push(u));
+
+    events
+      .onSenderPinUpdated((pin) => {
+        setSenderPin(pin);
       })
       .then((u) => unlisteners.push(u));
 
@@ -173,6 +196,7 @@ export function App() {
     setDirection(-1);
     setRole(null);
     setPairRequested(null);
+    setSenderPin(null);
     setConnectedPeer(null);
     setManifest(null);
     setProgress(null);
@@ -188,6 +212,7 @@ export function App() {
     await api.setRole(chosen).catch(() => {});
     setRole(chosen);
     setPairRequested(null);
+    setSenderPin(null);
     setConnectedPeer(null);
     setManifest(null);
     setProgress(null);
@@ -197,6 +222,14 @@ export function App() {
     receiverCleanedRef.current = false;
     setDirection(1);
     setStep(2);
+    if (chosen === 'sender') {
+      api
+        .senderGetStatus()
+        .then((st) => {
+          if (st.pendingPin) setSenderPin(st.pendingPin);
+        })
+        .catch(() => {});
+    }
   };
 
   const handleBack = () => {
@@ -246,6 +279,7 @@ export function App() {
               <Pairing
                 role={role}
                 deviceInfo={deviceInfo}
+                senderPin={senderPin}
                 pairRequested={pairRequested}
                 peers={peers}
                 onRefreshPeers={refreshPeers}

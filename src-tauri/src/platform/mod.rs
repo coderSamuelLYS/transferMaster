@@ -60,6 +60,9 @@ pub trait SmbManager: Send + Sync {
 
     async fn request_elevation(&self, orig_profile: Option<String>) -> Result<(), String>;
 
+    /// Opens temporary Windows inbound firewall rules for discovery UDP & control TCP ports when elevated.
+    async fn open_control_firewall(&self, udp_port: u16, tcp_port: u16) -> Result<(), String>;
+
     /// Creates temporary restricted user, grants NTFS read ACL + SMB read share, opens scoped firewall rule,
     /// and writes write-ahead state.json journal.
     /// Returns `(username, password, shares, firewall_rule_name)`.

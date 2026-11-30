@@ -77,6 +77,7 @@ pub async fn get_local_device_info(state: State<'_, Arc<AppState>>) -> Result<Lo
         is_admin,
         version: env!("CARGO_PKG_VERSION").to_string(),
         running_conflicting_apps: conflicting,
+        initial_role: state.initial_role,
     })
 }
 
@@ -96,8 +97,23 @@ pub async fn set_role(state: State<'_, Arc<AppState>>, role: AppRole) -> Result<
         s.smb_creds = None;
         s.session = None;
         s.challenge = None;
+        s.standby_pin = None;
     }
     *state.role.write().await = role;
+
+    if role == AppRole::Sender {
+        {
+            let mut s = state.sender.write().await;
+            if s.standby_pin.is_none() {
+                s.standby_pin = Some(generate_pin());
+            }
+        }
+        let tcp_port = *state.control_port.read().await;
+        let _ = state
+            .smb_manager
+            .open_control_firewall(state.udp_port, tcp_port)
+            .await;
+    }
     Ok(())
 }
 
@@ -163,8 +179,11 @@ pub async fn probe_manual_peer(
 }
 
 #[tauri::command]
-pub async fn get_smart_presets() -> Result<Vec<PresetFolder>, String> {
-    let orig_profile = std::env::var("LANSWIFT_ORIG_USERPROFILE").ok();
+pub async fn get_smart_presets(state: State<'_, Arc<AppState>>) -> Result<Vec<PresetFolder>, String> {
+    let orig_profile = state
+        .orig_profile
+        .clone()
+        .or_else(|| std::env::var("LANSWIFT_ORIG_USERPROFILE").ok());
     tokio::task::spawn_blocking(move || detect_smart_presets(orig_profile.as_deref()))
         .await
         .map_err(|e| format!("探测预设目录失败: {e}"))
@@ -214,10 +233,17 @@ pub async fn sender_start_sharing(
 
     *state.role.write().await = AppRole::Sender;
     let host_ip = state.local_ip.read().await.clone();
+    let paired_peer_ip = state
+        .sender
+        .read()
+        .await
+        .session
+        .as_ref()
+        .map(|sess| sess.peer_ip.clone());
 
     let (username, password, shares, firewall_rule) = state
         .smb_manager
-        .prepare_shares(&folders, &host_ip, None)
+        .prepare_shares(&folders, &host_ip, paired_peer_ip.as_deref())
         .await?;
 
     let total_files: u64 = shares.iter().map(|s| s.file_count).sum();
@@ -386,7 +412,11 @@ pub async fn sender_get_status(
         active: s.active,
         is_admin,
         phase: s.phase.clone(),
-        pending_pin: s.challenge.as_ref().map(|c| c.pin.clone()),
+        pending_pin: s
+            .challenge
+            .as_ref()
+            .map(|c| c.pin.clone())
+            .or_else(|| s.standby_pin.clone()),
         pending_peer_hostname: s.challenge.as_ref().map(|c| c.receiver_hostname.clone()),
         pending_peer_ip: s.challenge.as_ref().map(|c| c.receiver_ip.clone()),
         paired_peer: s.session.as_ref().map(|sess| sess.peer_hostname.clone()),

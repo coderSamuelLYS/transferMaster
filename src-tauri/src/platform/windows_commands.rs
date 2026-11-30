@@ -59,7 +59,11 @@ impl CleanupJournalStore {
     }
 }
 
-/// PowerShell script to create a restricted temporary local user for network SMB access only.
+pub const CONTROL_FW_UDP_RULE: &str = "transferMaster_Discovery_UDP";
+pub const CONTROL_FW_TCP_RULE: &str = "transferMaster_Control_TCP";
+
+/// PowerShell script to create a restricted temporary local user for network SMB access only
+/// and add it to the built-in Users group (via well-known SID S-1-5-32-545) for path traversal.
 /// Reads password from `LANSWIFT_TMP_PWD` env var so secrets never appear in command arguments.
 pub fn build_create_user_ps(username: &str) -> String {
     let u = ps_quote(username);
@@ -72,6 +76,53 @@ if (Get-LocalUser -Name {u} -ErrorAction SilentlyContinue) {{
   Remove-LocalUser -Name {u} -ErrorAction SilentlyContinue
 }}
 New-LocalUser -Name {u} -Password $secPwd -PasswordNeverExpires -UserMayNotChangePassword -Description 'transferMaster temporary migration account' | Out-Null
+$usersGroup = (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')).Translate([System.Security.Principal.NTAccount]).Value.Split('\')[-1]
+Add-LocalGroupMember -Group $usersGroup -Member {u} -ErrorAction SilentlyContinue
+"#
+    )
+}
+
+pub fn build_elevate_ps(exe_path: &str, orig_profile: &str, initial_role: &str) -> String {
+    let exe = ps_quote(exe_path);
+    let profile = ps_quote(orig_profile);
+    let role = ps_quote(initial_role);
+    format!(
+        "Start-Process -FilePath {exe} -ArgumentList @('--role', {role}, '--orig-profile', {profile}) -Verb RunAs"
+    )
+}
+
+pub fn parse_startup_args(args: &[String]) -> (Option<String>, Option<String>) {
+    let mut initial_role = None;
+    let mut orig_profile = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--role" && i + 1 < args.len() {
+            initial_role = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if args[i] == "--orig-profile" && i + 1 < args.len() {
+            let val = args[i + 1].trim();
+            if !val.is_empty() {
+                orig_profile = Some(val.to_string());
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    (initial_role, orig_profile)
+}
+
+pub fn build_control_firewall_allow_ps(udp_port: u16, tcp_port: u16) -> String {
+    let udp_rule = ps_quote(CONTROL_FW_UDP_RULE);
+    let tcp_rule = ps_quote(CONTROL_FW_TCP_RULE);
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+Remove-NetFirewallRule -DisplayName {udp_rule} -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName {udp_rule} -Direction Inbound -Action Allow -Protocol UDP -LocalPort {udp_port} -Profile Any | Out-Null
+Remove-NetFirewallRule -DisplayName {tcp_rule} -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName {tcp_rule} -Direction Inbound -Action Allow -Protocol TCP -LocalPort {tcp_port} -Profile Any | Out-Null
 "#
     )
 }
@@ -157,6 +208,16 @@ pub fn build_cleanup_actions(journal: &CleanupJournal) -> Vec<(String, CleanupAc
         let r = ps_quote(rule);
         actions.push((
             format!("删除临时防火墙规则 {rule}"),
+            CleanupAction::PowerShell(format!(
+                "Remove-NetFirewallRule -DisplayName {r} -ErrorAction SilentlyContinue"
+            )),
+        ));
+    }
+
+    for rule in &journal.extra_firewall_rules {
+        let r = ps_quote(rule);
+        actions.push((
+            format!("删除临时控制面防火墙规则 {rule}"),
             CleanupAction::PowerShell(format!(
                 "Remove-NetFirewallRule -DisplayName {r} -ErrorAction SilentlyContinue"
             )),
@@ -312,6 +373,7 @@ mod tests {
             share_names: vec!["LANSwift_0".to_string()],
             acl_paths: vec![r"C:\Users\Alice\Desktop".to_string()],
             firewall_rule_name: Some("LANSwift_SMB_Temp".to_string()),
+            extra_firewall_rules: vec![CONTROL_FW_UDP_RULE.to_string(), CONTROL_FW_TCP_RULE.to_string()],
             mounted_ipc_target: None,
         };
         store.save(&journal).unwrap();
@@ -319,14 +381,56 @@ mod tests {
         assert_eq!(loaded.temp_username.as_deref(), Some("LANSwift_ABCD"));
 
         let actions = build_cleanup_actions(&loaded);
-        assert_eq!(actions.len(), 4);
+        assert_eq!(actions.len(), 6);
         assert!(actions[0].0.contains("SMB 共享"));
         assert!(actions[1].0.contains("NTFS ACL"));
         assert!(actions[2].0.contains("防火墙"));
-        assert!(actions[3].0.contains("临时本地账号"));
+        assert!(actions[3].0.contains("控制面防火墙"));
+        assert!(actions[4].0.contains("控制面防火墙"));
+        assert!(actions[5].0.contains("临时本地账号"));
 
         store.clear().unwrap();
         assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn create_user_adds_builtin_users_group_by_sid() {
+        let script = build_create_user_ps("TM_Tmp_ABCD");
+        assert!(script.contains("S-1-5-32-545"));
+        assert!(script.contains("Add-LocalGroupMember"));
+    }
+
+    #[test]
+    fn elevate_args_and_startup_parsing_handle_quotes_and_spaces() {
+        let ps = build_elevate_ps(
+            r"C:\Program Files\transferMaster\transfer-master.exe",
+            r"C:\Users\O'Connor",
+            "sender",
+        );
+        assert!(ps.contains("--role"));
+        assert!(ps.contains("'sender'"));
+        assert!(ps.contains("--orig-profile"));
+        assert!(ps.contains(r"'C:\Users\O''Connor'"));
+
+        let args = vec![
+            "transfer-master.exe".to_string(),
+            "--role".to_string(),
+            "sender".to_string(),
+            "--orig-profile".to_string(),
+            r"C:\Users\Alice".to_string(),
+        ];
+        let (role, profile) = parse_startup_args(&args);
+        assert_eq!(role.as_deref(), Some("sender"));
+        assert_eq!(profile.as_deref(), Some(r"C:\Users\Alice"));
+    }
+
+    #[test]
+    fn control_firewall_script_opens_udp_and_tcp_ports() {
+        let ps = build_control_firewall_allow_ps(48555, 48556);
+        assert!(ps.contains(CONTROL_FW_UDP_RULE));
+        assert!(ps.contains("-Protocol UDP -LocalPort 48555"));
+        assert!(ps.contains(CONTROL_FW_TCP_RULE));
+        assert!(ps.contains("-Protocol TCP -LocalPort 48556"));
     }
 
     #[test]

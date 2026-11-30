@@ -45,6 +45,7 @@ pub struct SenderRuntimeState {
     pub total_bytes: u64,
     pub smb_creds: Option<SmbCredentials>,
     pub firewall_rule: Option<String>,
+    pub standby_pin: Option<String>,
     pub challenge: Option<ActivePairChallenge>,
     pub session: Option<ActiveSession>,
     pub receiver_progress: Option<TransferProgressEvent>,
@@ -72,6 +73,9 @@ pub struct AppState {
     pub hostname: String,
     pub local_ip: RwLock<String>,
     pub control_port: RwLock<u16>,
+    pub udp_port: u16,
+    pub initial_role: Option<AppRole>,
+    pub orig_profile: Option<String>,
     pub role: RwLock<AppRole>,
     pub peers: RwLock<HashMap<String, PeerInfo>>,
     pub sender: RwLock<SenderRuntimeState>,
@@ -93,16 +97,47 @@ impl AppState {
         smb_manager: Arc<dyn SmbManager>,
         transfer_engine: Arc<dyn TransferEngine>,
     ) -> Self {
+        Self::with_startup_options(
+            device_id,
+            hostname,
+            local_ip,
+            control_port,
+            crate::discovery::DEFAULT_UDP_PORT,
+            None,
+            None,
+            None,
+            smb_manager,
+            transfer_engine,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_startup_options(
+        device_id: String,
+        hostname: String,
+        local_ip: String,
+        control_port: u16,
+        udp_port: u16,
+        initial_role: Option<AppRole>,
+        orig_profile: Option<String>,
+        standby_pin: Option<String>,
+        smb_manager: Arc<dyn SmbManager>,
+        transfer_engine: Arc<dyn TransferEngine>,
+    ) -> Self {
         Self {
             device_id,
             hostname,
             local_ip: RwLock::new(local_ip),
             control_port: RwLock::new(control_port),
-            role: RwLock::new(AppRole::Idle),
+            udp_port,
+            initial_role,
+            orig_profile,
+            role: RwLock::new(initial_role.unwrap_or(AppRole::Idle)),
             peers: RwLock::new(HashMap::new()),
             sender: RwLock::new(SenderRuntimeState {
                 phase: "idle".to_string(),
                 exclude_dirs: default_exclude_dirs(),
+                standby_pin,
                 ..Default::default()
             }),
             receiver: RwLock::new(ReceiverRuntimeState::default()),

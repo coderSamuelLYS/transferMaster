@@ -87,12 +87,13 @@ async fn pair_request_handler(
     }
 
     let pair_id = Uuid::new_v4().to_string();
-    let pin = generate_pin();
     let salt_hex = generate_salt_hex();
     let peer_ip = normalize_ip(addr.ip());
 
-    {
+    let pin = {
         let mut sender = state.sender.write().await;
+        let pin = sender.standby_pin.clone().unwrap_or_else(generate_pin);
+        sender.standby_pin = Some(pin.clone());
         sender.phase = "pairing".to_string();
         sender.challenge = Some(ActivePairChallenge {
             pair_id: pair_id.clone(),
@@ -104,7 +105,8 @@ async fn pair_request_handler(
             attempts: 0,
             created_at: Instant::now(),
         });
-    }
+        pin
+    };
 
     if let Some(app) = state.app_handle.read().await.as_ref() {
         let _ = app.emit(
@@ -160,8 +162,14 @@ async fn pair_verify_handler(
         challenge.attempts = challenge.attempts.saturating_add(1);
         let remaining = MAX_PAIR_ATTEMPTS.saturating_sub(challenge.attempts);
         if challenge.attempts >= MAX_PAIR_ATTEMPTS {
+            let rotated_pin = generate_pin();
             sender.challenge = None;
+            sender.standby_pin = Some(rotated_pin.clone());
             sender.phase = "sharing".to_string();
+            drop(sender);
+            if let Some(app) = state.app_handle.read().await.as_ref() {
+                let _ = app.emit("sender:pin_updated", rotated_pin);
+            }
             return Err(err_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 "错误次数过多，当前配对码已作废，请重新发起连接",
@@ -182,6 +190,7 @@ async fn pair_verify_handler(
     let expires_at_ms = Utc::now().timestamp_millis() + 3_600_000;
 
     sender.challenge = None;
+    sender.standby_pin = None;
     sender.phase = "paired".to_string();
     sender.session = Some(ActiveSession {
         session_token: session_token.clone(),
@@ -425,6 +434,7 @@ mod tests {
         {
             let mut s = state.sender.write().await;
             s.active = true;
+            s.standby_pin = Some("739204".to_string());
             s.total_files = 42;
             s.total_bytes = 1_048_576;
             s.smb_creds = Some(SmbCredentials {
@@ -475,12 +485,16 @@ mod tests {
             }
         }
 
-        // 3. Fresh pair request + valid PIN verification
+        // 3. Verify standby PIN was rotated after lockout, then do fresh pair request + valid PIN
+        let rotated_pin = state.sender.read().await.standby_pin.clone().unwrap();
+        assert_ne!(rotated_pin, "739204");
+
         let (st, pr2) = call_json(&app, "POST", "/api/pair/request", None, Some(&req_payload)).await;
         assert_eq!(st, StatusCode::OK);
         let pair_id2 = pr2["pairId"].as_str().unwrap().to_string();
         let salt2 = pr2["saltHex"].as_str().unwrap().to_string();
         let real_pin = state.sender.read().await.challenge.as_ref().unwrap().pin.clone();
+        assert_eq!(real_pin, rotated_pin);
 
         let good_proof = compute_pin_proof(&real_pin, &salt2, &pair_id2, "recv-1");
         let (st, vr) = call_json(

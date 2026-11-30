@@ -90,6 +90,8 @@ export const events = {
     listen<LogLineEvent>('transfer:log', (e) => cb(e.payload)),
   onSenderPairRequested: (cb: (ev: PairRequestedEvent) => void): Promise<UnlistenFn> =>
     listen<PairRequestedEvent>('sender:pair_requested', (e) => cb(e.payload)),
+  onSenderPinUpdated: (cb: (pin: string) => void): Promise<UnlistenFn> =>
+    listen<string>('sender:pin_updated', (e) => cb(e.payload)),
   onSenderPaired: (cb: (ev: PairedEvent) => void): Promise<UnlistenFn> =>
     listen<PairedEvent>('sender:paired', (e) => cb(e.payload)),
   onSenderReceiverProgress: (cb: (ev: TransferProgressEvent) => void): Promise<UnlistenFn> =>

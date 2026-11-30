@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronRight, Laptop, Loader2, RefreshCw } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ChevronRight, Laptop, Loader2, RefreshCw, Shield } from 'lucide-react';
+import { useState } from 'react';
 import { OtpInput } from '../components/OtpInput';
 import { isValidIpv4 } from '../lib/format';
 import { api } from '../lib/tauri';
@@ -15,6 +15,7 @@ import type {
 interface PairingProps {
   role: 'sender' | 'receiver';
   deviceInfo: LocalDeviceInfo | null;
+  senderPin: string | null;
   pairRequested: PairRequestedEvent | null;
   peers: PeerInfo[];
   onRefreshPeers: () => void;
@@ -26,6 +27,7 @@ interface PairingProps {
 export function Pairing({
   role,
   deviceInfo,
+  senderPin,
   pairRequested,
   peers,
   onRefreshPeers,
@@ -43,16 +45,48 @@ export function Pairing({
   const [manualIp, setManualIp] = useState('');
   const [manualPort, setManualPort] = useState('48556');
   const [probing, setProbing] = useState(false);
-
-  // Fallback display code on sender before a receiver initiates pairing
-  const fallbackPin = useMemo(
-    () => String(Math.floor(100000 + Math.random() * 900000)),
-    [],
-  );
+  const [elevating, setElevating] = useState(false);
 
   if (role === 'sender') {
-    const rawPin = pairRequested?.pin ?? fallbackPin;
-    const formattedPin = `${rawPin.slice(0, 3)} ${rawPin.slice(3, 6)}`;
+    if (deviceInfo && !deviceInfo.isMockPlatform && !deviceInfo.isAdmin) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center px-8">
+          <div className="flex w-full max-w-[400px] flex-col items-center rounded-2xl border border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-[#121215] p-7 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-100 dark:bg-zinc-800/80 text-zinc-900 dark:text-zinc-100">
+              <Shield className="h-5 w-5" />
+            </div>
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              需要管理员权限
+            </h2>
+            <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+              用于临时放行防火墙并创建一次性共享
+            </p>
+            {connectError && (
+              <p className="mt-3 text-xs text-red-600 dark:text-red-400">{connectError}</p>
+            )}
+            <button
+              type="button"
+              disabled={elevating}
+              onClick={() => {
+                setElevating(true);
+                setConnectError(null);
+                api.requestAdminElevation().catch((e) => {
+                  setConnectError(String(e));
+                  setElevating(false);
+                });
+              }}
+              className="mt-5 inline-flex h-9 w-full items-center justify-center rounded-lg bg-zinc-900 dark:bg-zinc-100 text-[13px] font-medium text-white dark:text-zinc-900 hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
+            >
+              {elevating ? '正在重启授权...' : '授权并继续'}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const rawPin = pairRequested?.pin ?? senderPin;
+    const formattedPin =
+      rawPin && rawPin.length >= 6 ? `${rawPin.slice(0, 3)} ${rawPin.slice(3, 6)}` : '--- ---';
 
     return (
       <div className="flex h-full flex-col items-center justify-center px-8">
