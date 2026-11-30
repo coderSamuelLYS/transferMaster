@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Frontend build
+dist/
+dist-ssr/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/WixTools/
+*.pdb
+
+# Logs & local state
+*.log
+*.local
+.DS_Store
+Thumbs.db

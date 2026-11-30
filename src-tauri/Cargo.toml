@@ -1,0 +1,42 @@
+[package]
+name = "transfer-master"
+version = "0.1.0"
+description = "transferMaster — Windows 局域网极速迁移工具"
+authors = ["transferMaster Contributors"]
+edition = "2021"
+
+[lib]
+name = "transfer_master_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+encoding_rs = "0.8"
+walkdir = "2"
+uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
+sha2 = "0.10"
+hmac = "0.12"
+aes-gcm = "0.10"
+base64 = "0.22"
+hex = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+thiserror = "2"
+async-trait = "0.1"
+socket2 = { version = "0.5", features = ["all"] }
+if-addrs = "0.13"
+sysinfo = "0.33"
+
+[dev-dependencies]
+tempfile = "3"
+tower = "0.5"
